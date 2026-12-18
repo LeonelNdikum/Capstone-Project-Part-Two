@@ -1,5 +1,7 @@
 FROM python:3.12-slim
 WORKDIR /app
+# Apply current Debian security updates in the base image before installing the app.
+RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 RUN groupadd --system --gid 10001 app && useradd --system --uid 10001 --gid app --no-create-home --home-dir /home/app --shell /usr/sbin/nologin app && mkdir -p /home/app && chown 10001:10001 /home/app

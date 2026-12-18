@@ -20,21 +20,11 @@ env:
 jobs:
 
   # ==========================================
-  # JOB 1: BUILD AND SCAN DOCKER IMAGES
+  # JOB 1: BUILD AND SCAN THE BACKEND IMAGE
   # ==========================================
-  build-scan:
-    name: Build and scan ${{ matrix.image }}
+  build-scan-backend:
+    name: Build and scan backend
     runs-on: ubuntu-latest
-
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - image: backend
-            context: ./Backend
-
-          - image: frontend
-            context: ./Frontend
 
     steps:
       - name: Checkout source code
@@ -46,15 +36,15 @@ jobs:
       - name: Build Docker image
         uses: docker/build-push-action@v6
         with:
-          context: ${{ matrix.context }}
+          context: ./Backend
           load: true
-          tags: ${{ env.ECR_REPOSITORY }}:${{ matrix.image }}-${{ github.sha }}
+          tags: ${{ env.ECR_REPOSITORY }}:backend-${{ github.sha }}
 
       - name: Run Trivy vulnerability scanner
         uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: image
-          image-ref: ${{ env.ECR_REPOSITORY }}:${{ matrix.image }}-${{ github.sha }}
+          image-ref: ${{ env.ECR_REPOSITORY }}:backend-${{ github.sha }}
           format: table
           exit-code: '1'
           ignore-unfixed: true
@@ -62,12 +52,45 @@ jobs:
           severity: CRITICAL,HIGH
 
   # ==========================================
-  # JOB 2: PUSH IMAGES AND DEPLOY TO AWS EKS
+  # JOB 2: BUILD AND SCAN THE FRONTEND IMAGE
+  # ==========================================
+  build-scan-frontend:
+    name: Build and scan frontend
+    needs: build-scan-backend
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./Frontend
+          load: true
+          tags: ${{ env.ECR_REPOSITORY }}:frontend-${{ github.sha }}
+
+      - name: Run Trivy vulnerability scanner
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ env.ECR_REPOSITORY }}:frontend-${{ github.sha }}
+          format: table
+          exit-code: '1'
+          ignore-unfixed: true
+          vuln-type: os,library
+          severity: CRITICAL,HIGH
+
+  # ==========================================
+  # JOB 3: PUSH IMAGES AND DEPLOY TO AWS EKS
   # ==========================================
   deploy:
     name: Push images and deploy to EKS Fargate
 
-    needs: build-scan
+    needs: build-scan-frontend
 
     if: >-
       (github.event_name == 'push' ||
