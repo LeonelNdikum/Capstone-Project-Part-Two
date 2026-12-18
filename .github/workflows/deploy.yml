@@ -2,11 +2,10 @@
 name: Build, scan and deploy
 
 on:
-  workflow_dispatch:
   push:
-    branches: [main]
+    branches: [prod]
   pull_request:
-    branches: [main]
+    branches: [prod]
 
 permissions:
   contents: read
@@ -93,9 +92,8 @@ jobs:
     needs: build-scan-frontend
 
     if: >-
-      (github.event_name == 'push' ||
-       github.event_name == 'workflow_dispatch') &&
-      github.ref == 'refs/heads/main'
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/prod'
 
     runs-on: ubuntu-latest
 

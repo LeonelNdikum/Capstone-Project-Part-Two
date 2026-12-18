@@ -89,7 +89,7 @@ For an existing deployment migrating from DynamoDB, export and back up the enqui
 
 ### 3. Configure GitHub Actions deployment
 
-The workflow in `.github/workflows/deploy.yml` builds the API and frontend images and scans them with Trivy on pushes and pull requests targeting `main`. A HIGH or CRITICAL vulnerability with a fix available fails the scan. Only a successful push to `main` publishes the images to ECR and deploys them to EKS. Each image is tagged with the commit SHA, which works with the repository's immutable ECR tags.
+The workflow in `.github/workflows/deploy.yml` runs automatically on pushes to `prod` and pull requests targeting `prod`. It builds the API and frontend images and scans them with Trivy. A HIGH or CRITICAL vulnerability with a fix available fails the scan. Only a successful push to `prod` publishes the images to ECR and deploys them to EKS. Each image is tagged with the commit SHA, which works with the repository's immutable ECR tags.
 
 In the GitHub repository, add these Actions secrets:
 
@@ -99,9 +99,9 @@ In the GitHub repository, add these Actions secrets:
 - `DB_PASSWORD` — the database password (Terraform output `database_password`).
 - `ENQUIRIES_READ_TOKEN` — a strong token for the API read endpoint.
 
-Configure the IAM role trust policy to accept `sts:AssumeRoleWithWebIdentity` from GitHub's OIDC provider, restricted to this repository and the `main` branch. Grant it ECR authorization/token and image upload permissions, plus EKS cluster access and the Kubernetes permissions needed to update resources in `leo-transport-prod`. The role must be authorized in the cluster's EKS access entries (the Terraform `deployment_role_arn` access entry can be set to this role). GitHub Actions needs no AWS access for pull requests.
+Configure the IAM role trust policy to accept `sts:AssumeRoleWithWebIdentity` from GitHub's OIDC provider, restricted to this repository and the `prod` branch. Grant it ECR authorization/token and image upload permissions, plus EKS cluster access and the Kubernetes permissions needed to update resources in `leo-transport-prod`. The role must be authorized in the cluster's EKS access entries (the Terraform `deployment_role_arn` access entry can be set to this role). GitHub Actions needs no AWS access for pull requests.
 
-Provision Terraform infrastructure and create the `leo-transport-prod` namespace before the first workflow deployment. The workflow updates the Kubernetes secrets on each deployment. Protect `main` with a required status check for both matrix `Build and scan` jobs.
+Provision Terraform infrastructure and create the `leo-transport-prod` namespace before the first workflow deployment. The workflow updates the Kubernetes secrets on each deployment. Protect `prod` with required status checks for both image scan jobs.
 
 ### 4. Build and push application images manually
 
