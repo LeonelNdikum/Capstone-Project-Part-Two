@@ -1,4 +1,5 @@
 FROM nginxinc/nginx-unprivileged:1.30.6-alpine3.24-slim
+RUN apk upgrade --no-cache
 COPY --chown=101:101 index.html /usr/share/nginx/html/index.html
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 EXPOSE 8080
