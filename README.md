@@ -1,87 +1,203 @@
-# Capstone: Automating Docker Image Deployment to Amazon ECR
+# Leo's Transport application
 
-A small Nginx demo image and GitHub Actions pipeline for building environment-specific images and publishing them to a private Amazon ECR repository. The workflow uses GitHub's OIDC identity provider to assume an AWS role; it does not store long-lived AWS access keys in GitHub.
+A Flask API and Nginx frontend for submitting and retrieving transport enquiries. Enquiries are stored in MySQL. The project runs locally with Docker Compose and deploys to Amazon EKS with a private Amazon RDS for MySQL database provisioned by Terraform.
 
-## Pipeline behavior
+## Prerequisites
 
-| Event | Behavior |
-| --- | --- |
-| Pull request to `dev` | Build and scan a dev image; do not authenticate to AWS or push |
-| Pull request to `staging` | Build and scan a staging image; do not authenticate to AWS or push |
-| Pull request to `main` | Build and scan a prod image; do not authenticate to AWS or push |
-| Push to `dev` / `staging` / `main` | Build, scan with Trivy, and publish to ECR; then run Terraform init, validate, and apply |
-| Manual run of the build workflow | Select `dev`, `staging`, or `prod`; scan and publish the image, then apply Terraform |
-| Manual run of `Destroy environment images in ECR` | Select `dev`, `staging`, or `prod` to delete only that environment's tags after confirmation and its environment approval |
+For local development, install Git and Docker Engine or Docker Desktop with Docker Compose v2. For AWS deployment, also install AWS CLI v2, Terraform 1.10 or newer, kubectl, and envsubst (usually supplied by gettext). Configure AWS credentials with permission to manage the required VPC, EKS, ECR, RDS, IAM and load balancer resources.
 
-Published tags include both an immutable commit reference (`dev-<sha>`, `staging-<sha>`, `prod-<sha>`) and a moving convenience tag (`dev-latest`, `staging-latest`, `prod-latest`). `main` maps to `prod`. Configure branch protections and GitHub environment approvals for staging and production.
+## Run locally
 
-## 1. Create the ECR repository
-
-The Terraform configuration in `infra/` creates a private ECR repository with AES-256 encryption, scan-on-push, and a lifecycle rule that retains the newest 30 commit-tagged images for each environment. The publish workflow expects this repository to exist before the first image push. Bootstrap it once from `infra/` using an AWS identity authorized to manage ECR:
+From the repository root, build and start the API, frontend and MySQL database:
 
 ```sh
-terraform init -backend-config='bucket=YOUR_TF_STATE_BUCKET' -backend-config='key=capstone/YOUR_OWNER/YOUR_REPOSITORY/infrastructure.tfstate' -backend-config='region=eu-west-2' -backend-config='encrypt=true' -backend-config='use_lockfile=true'
-terraform plan -var='aws_region=eu-west-2' -var='repository_name=capstone-image'
-terraform apply -var='aws_region=eu-west-2' -var='repository_name=capstone-image'
+docker compose build
+docker compose up -d
+docker compose ps
 ```
 
-Create the S3 state bucket before running Terraform, with encryption and versioning enabled. The workflow uses one shared S3 state key for this repository and S3 lock files, so the bootstrap state and all later workflow applies track the same ECR resources.
+Visit <http://localhost:8080>. MySQL data is stored in the named `mysql-data` volume, so it survives container restarts. The local read endpoint token is `local-dev-token`.
 
-## 2. Configure AWS OIDC
-
-In AWS IAM, add GitHub's OIDC provider (`https://token.actions.githubusercontent.com`, audience `sts.amazonaws.com`) if it does not already exist. Create an IAM role with a trust policy restricted to this repository and the intended GitHub environments. Example trust condition (replace the owner/repository):
-
-```json
-{
-  "Version": "2012-10-17",
-  "Statement": [{
-    "Effect": "Allow",
-    "Principal": { "Federated": "arn:aws:iam::123456789012:oidc-provider/token.actions.githubusercontent.com" },
-    "Action": "sts:AssumeRoleWithWebIdentity",
-    "Condition": {
-      "StringEquals": { "token.actions.githubusercontent.com:aud": "sts.amazonaws.com" },
-      "StringLike": { "token.actions.githubusercontent.com:sub": "repo:YOUR_OWNER/YOUR_REPOSITORY:environment:*" }
-    }
-  }]
-}
-```
-
-Attach a least-privilege policy for the single ECR repository. For image publishing, the role needs `ecr:GetAuthorizationToken` on `*`, plus upload/push actions (`ecr:BatchCheckLayerAvailability`, `ecr:BatchGetImage`, `ecr:CompleteLayerUpload`, `ecr:InitiateLayerUpload`, `ecr:PutImage`, `ecr:UploadLayerPart`) scoped to the repository ARN. The `Destroy environment images in ECR` workflow uses the selected GitHub environment role. It also needs `ecr:ListImages` and `ecr:BatchDeleteImage` scoped to the repository ARN. Keep each role trust restricted to this repository and its matching GitHub environment.
-
-## 3. Configure GitHub
-
-Create GitHub environments named `dev`, `staging`, and `prod`. Add these environment variables to each:
-
-- `AWS_ROLE_TO_ASSUME`: IAM role ARN
-- `AWS_REGION`: region containing the ECR repository
-- `ECR_REPOSITORY`: repository name, for example `capstone-image`
-- `TF_STATE_BUCKET`: existing S3 bucket for Terraform state (the role needs `s3:GetObject`, `s3:PutObject`, and `s3:DeleteObject` on its state/lock objects, plus `s3:ListBucket` on the bucket)
-
-Set approval reviewers and deployment branch restrictions on `staging` and `prod`; require approval for destructive runs in every environment. No AWS access key secrets are needed.
-
-## 4. Run and inspect
-
-Push or merge to `dev`, `staging`, or `main`. Pull requests build and scan all environment variants without AWS access. A trusted push builds the image, fails if Trivy finds HIGH or CRITICAL vulnerabilities, publishes it, and only then runs Terraform init, validate, and apply. Configure the IAM role with ECR push permissions and Terraform permissions for the resources in `infra/` (currently ECR), plus access to the configured S3 state and lock objects. Check the Actions run and ECR repository for the commit and `latest` tags. Run locally with:
+Submit an enquiry:
 
 ```sh
-docker build --build-arg APP_ENV=dev --build-arg VCS_REF=local --build-arg VCS_URL=https://github.com/YOUR_OWNER/YOUR_REPOSITORY -t capstone:dev .
-docker run --rm -p 8080:80 capstone:dev
+curl -X POST http://localhost:8080/api/enquiries \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"Alex Example","email":"alex@example.com","kind":"Airport transfer","details":"Please contact me about a booking."}'
 ```
 
-Open <http://localhost:8080>. For a public GitHub repository, publish the source and documentation; ECR remains private.
+List enquiries:
 
-## Delete images for one environment
+```sh
+curl http://localhost:8080/api/enquiries \
+  -H 'Authorization: Bearer local-dev-token'
+```
 
-In GitHub Actions, run **Destroy environment images in ECR** from the default branch. Select `dev`, `staging`, or `prod`, type that environment again, then enter `DELETE`. The job uses the selected GitHub environment's OIDC role and repository settings, and removes only tags beginning with that environment name (for example, `staging-`). Other environments' tags and the shared ECR repository remain. The choices in this workflow must be updated when adding an environment to the build workflow.
+View logs with `docker compose logs -f`. Stop containers with `docker compose down`; keep the database volume. To delete the local database and all its enquiries too, run `docker compose down --volumes`.
 
-The workflow requires `ecr:ListImages` and `ecr:BatchDeleteImage` on the configured repository. If you manage the ECR repository with Terraform, image deletion does not remove the repository or Terraform state. Use `terraform destroy` separately when you intend to remove the repository itself.
+## Deploy to AWS EKS
 
-## Reflection prompts
+Terraform creates a VPC, EKS cluster, ECR repository, private RDS MySQL instance, and AWS Load Balancer Controller. Kubernetes runs the API and frontend. The database is private and accepts MySQL connections from within the VPC.
 
-- **Pipeline design:** PRs build all environment variants without AWS credentials. Trusted branch pushes map `dev` → `dev`, `staging` → `staging`, and `main` → `prod`; OIDC grants short-lived AWS credentials only to the publish job. Common setup challenges include matching GitHub's OIDC subject to the IAM trust policy and keeping branch/environment names consistent.
-- **Security and resources:** Separate GitHub environments support approval gates and environment-scoped role configuration. ECR scan-on-push and lifecycle retention reduce image risk and storage growth. Avoid broad role trust, long-lived AWS keys, and unbounded image retention.
-- **Lessons:** CI can validate images before a merge while withholding deployment credentials from pull-request code. Immutable commit tags improve traceability, while environment `latest` tags are convenient for demos and testing.
+### 1. Configure AWS and deployment variables
 
-## Notes
+Configure AWS CLI credentials and confirm the identity:
 
-The workflow publishes images and applies the Terraform currently in `infra/` (the ECR repository and lifecycle policy). It does not yet define a runtime such as ECS, EKS, or App Runner; add those resources to Terraform when ready to deploy containers. Replace the sample OIDC trust policy values and AWS settings for your own GitHub repository and account. Do not commit Terraform state or credentials.
+```sh
+aws configure
+aws sts get-caller-identity
+```
+
+Set the region, cluster administrator identity, namespace and the trusted public IP range that will access the Kubernetes API. Replace the example ARN and CIDR with your own values.
+
+```sh
+export AWS_REGION=eu-west-2
+export DEPLOYMENT_ROLE_ARN=arn:aws:iam::123456789012:role/your-deployment-role
+export ENVIRONMENT=prod
+export K8S_NAMESPACE="leo-transport-$ENVIRONMENT"
+export TF_VAR_aws_region="$AWS_REGION"
+export TF_VAR_deployment_role_arn="$DEPLOYMENT_ROLE_ARN"
+export TF_VAR_cluster_endpoint_public_access_cidrs='["203.0.113.10/32"]'
+```
+
+The cluster name is `eks-capstone-project`. Check AWS EKS support for the Kubernetes version selected in `infra/variables.tf` before deploying.
+
+### 2. Initialize Terraform and provision infrastructure
+
+`infra/backend.hcl` configures the remote Terraform state bucket. Create the bucket and initialize Terraform:
+
+```sh
+./infra/setup-backend.sh
+```
+
+If the ECR repository already exists in your AWS account but is not in Terraform state, import it from the `infra/` directory:
+
+```sh
+terraform -chdir=infra import aws_ecr_repository.application ecr-capstone-project-2
+```
+
+Skip the import if Terraform already manages the repository. Inspect the plan before applying, especially when adopting an existing environment:
+
+```sh
+terraform -chdir=infra plan
+terraform -chdir=infra apply
+```
+
+Terraform generates the database password and stores it in Terraform state. Keep the S3 state bucket private and protected because it contains secrets. EKS and RDS incur AWS charges.
+
+For an existing deployment migrating from DynamoDB, export and back up the enquiry data before applying. Terraform will plan to destroy the old DynamoDB table because this configuration replaces it with RDS; transfer the records to MySQL separately if you need to preserve them, and review the plan before approving it.
+
+### 3. Configure GitHub Actions deployment
+
+The workflow in `.github/workflows/deploy.yml` builds the API and frontend images and scans them with Trivy on pushes and pull requests targeting `main`. A HIGH or CRITICAL vulnerability with a fix available fails the scan. Only a successful push to `main` publishes the images to ECR and deploys them to EKS. Each image is tagged with the commit SHA, which works with the repository's immutable ECR tags.
+
+In the GitHub repository, add these Actions secrets:
+
+- `AWS_ACCOUNT_ID` — the 12 digit AWS account ID.
+- `AWS_DEPLOY_ROLE_ARN` — IAM role ARN assumed by GitHub Actions using OIDC.
+- `DB_HOST` — the RDS endpoint hostname (Terraform output `database_host`).
+- `DB_PASSWORD` — the database password (Terraform output `database_password`).
+- `ENQUIRIES_READ_TOKEN` — a strong token for the API read endpoint.
+
+Configure the IAM role trust policy to accept `sts:AssumeRoleWithWebIdentity` from GitHub's OIDC provider, restricted to this repository and the `main` branch. Grant it ECR authorization/token and image upload permissions, plus EKS cluster access and the Kubernetes permissions needed to update resources in `leo-transport-prod`. The role must be authorized in the cluster's EKS access entries (the Terraform `deployment_role_arn` access entry can be set to this role). GitHub Actions needs no AWS access for pull requests.
+
+Provision Terraform infrastructure and create the `leo-transport-prod` namespace before the first workflow deployment. The workflow updates the Kubernetes secrets on each deployment. Protect `main` with a required status check for both matrix `Build and scan` jobs.
+
+### 4. Build and push application images manually
+
+Log in to ECR:
+
+```sh
+export ECR_REPOSITORY_URL="$(terraform -chdir=infra output -raw repository_url)"
+export ECR_REGISTRY="${ECR_REPOSITORY_URL%%/*}"
+aws ecr get-login-password --region "$AWS_REGION" \
+  | docker login --username AWS --password-stdin "$ECR_REGISTRY"
+```
+
+Use a new tag for each release because the repository uses immutable tags:
+
+```sh
+export IMAGE_TAG=v3
+docker build -t "$ECR_REPOSITORY_URL:backend-$IMAGE_TAG" ./Backend
+docker push "$ECR_REPOSITORY_URL:backend-$IMAGE_TAG"
+docker build -t "$ECR_REPOSITORY_URL:frontend-$IMAGE_TAG" ./Frontend
+docker push "$ECR_REPOSITORY_URL:frontend-$IMAGE_TAG"
+```
+
+Update the backend and frontend image tags in `kubernetes/manifests/deployment.yml` to the tags you pushed. The checked-in manifest currently uses `v2` tags.
+
+### 5. Connect kubectl and deploy Kubernetes resources
+
+Configure kubectl for the cluster:
+
+```sh
+aws eks update-kubeconfig --region "$AWS_REGION" \
+  --name "$(terraform -chdir=infra output -raw cluster_name)"
+```
+
+Create the namespace and API read token secret. Choose a long private token and keep it out of source control:
+
+```sh
+envsubst < kubernetes/manifests/namespace.yml | kubectl apply -f -
+read -s ENQUIRIES_READ_TOKEN
+kubectl create secret generic enquiries-read-token --namespace "$K8S_NAMESPACE" \
+  --from-literal=token="$ENQUIRIES_READ_TOKEN" --dry-run=client -o yaml | kubectl apply -f -
+```
+
+Create the MySQL password secret from the sensitive Terraform output, then apply the application resources:
+
+```sh
+terraform -chdir=infra output -raw database_password | kubectl create secret generic mysql-credentials \
+  --namespace "$K8S_NAMESPACE" --from-file=password=/dev/stdin --dry-run=client -o yaml | kubectl apply -f -
+export DB_HOST="$(terraform -chdir=infra output -raw database_host)"
+envsubst < kubernetes/manifests/service-account.yml | kubectl apply -f -
+envsubst < kubernetes/manifests/deployment.yml | kubectl apply -f -
+envsubst < kubernetes/manifests/service.yml | kubectl apply -f -
+```
+
+Wait for the rollout and load balancer address:
+
+```sh
+kubectl rollout status deployment/leo-transport-app --namespace "$K8S_NAMESPACE"
+kubectl get pods,services --namespace "$K8S_NAMESPACE"
+kubectl get service leo-transport-web --namespace "$K8S_NAMESPACE" --watch
+```
+
+Open the service's external address in a browser. The API creates its enquiries table on startup. Replace `YOUR_HOST` with the load balancer hostname to submit and retrieve records:
+
+```sh
+curl -X POST https://YOUR_HOST/api/enquiries \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"Alex Example","email":"alex@example.com","kind":"Airport transfer","details":"Please contact me about a booking."}'
+curl https://YOUR_HOST/api/enquiries \
+  -H "Authorization: Bearer $ENQUIRIES_READ_TOKEN"
+```
+
+The API validates required fields and limits messages to 2,000 characters. The read endpoint requires the configured bearer token.
+
+### 6. Update the application
+
+Build and push both images with a new immutable tag, update their references in `kubernetes/manifests/deployment.yml`, then apply and wait for the rollout:
+
+```sh
+envsubst < kubernetes/manifests/deployment.yml | kubectl apply -f -
+kubectl rollout status deployment/leo-transport-app --namespace "$K8S_NAMESPACE"
+```
+
+### 7. Clean up
+
+Delete the application namespace:
+
+```sh
+kubectl delete namespace "$K8S_NAMESPACE"
+```
+
+To delete AWS infrastructure, use the same Terraform backend and AWS variables, inspect the destroy plan, then run `terraform -chdir=infra destroy`. This deletes the RDS database and its enquiries. The Terraform state bucket remains in place.
+
+## Project structure
+
+- `Backend/` — Flask API, MySQL persistence and container image
+- `Frontend/` — static frontend and Nginx configuration
+- `docker-compose.yml` — local API, frontend and MySQL stack
+- `kubernetes/manifests/` — namespace, service account, Deployment and public Service
+- `infra/` — Terraform for AWS networking, EKS, ECR, RDS and load balancer controller

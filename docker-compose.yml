@@ -1,0 +1,43 @@
+services:
+  api:
+    image: leo-transport-backend:v1
+    build: ./Backend
+    environment:
+      DB_HOST: mysql
+      DB_NAME: transport
+      DB_USER: transport
+      DB_PASSWORD: transport-local-password
+      ENQUIRIES_READ_TOKEN: local-dev-token
+    depends_on:
+      mysql:
+        condition: service_healthy
+
+  web:
+    image: leo-transport-frontend:v1
+    build: ./Frontend
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./Frontend/nginx-compose.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - api
+
+  mysql:
+    image: mysql:8.4
+    ports:
+      - "3307:3306"
+    environment:
+      MYSQL_DATABASE: transport
+      MYSQL_USER: transport
+      MYSQL_PASSWORD: transport-local-password
+      MYSQL_ROOT_PASSWORD: local-root-password
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-plocal-root-password"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  mysql-data:

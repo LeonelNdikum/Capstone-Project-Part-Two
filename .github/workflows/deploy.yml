@@ -1,0 +1,118 @@
+name: Build, scan and deploy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  AWS_REGION: eu-west-2
+  ECR_REPOSITORY: ecr-capstone-project-2
+  EKS_CLUSTER: eks-capstone-project
+  K8S_NAMESPACE: leo-transport-prod
+
+jobs:
+  build-scan:
+    name: Build and scan ${{ matrix.image }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: backend
+            context: ./Backend
+          - image: frontend
+            context: ./Frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          load: true
+          tags: ${{ env.ECR_REPOSITORY }}:${{ matrix.image }}-${{ github.sha }}
+
+      - name: Scan image with Trivy
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ env.ECR_REPOSITORY }}:${{ matrix.image }}-${{ github.sha }}
+          format: table
+          vuln-type: os,library
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+
+  deploy:
+    name: Push images and deploy to EKS Fargate
+    needs: build-scan
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - uses: aws-actions/amazon-ecr-login@v2
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build and push scanned image versions
+        env:
+          AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+        run: |
+          registry="$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
+          for image in backend frontend; do
+            context="./Backend"
+            [ "$image" = frontend ] && context="./Frontend"
+            docker buildx build --push \
+              --tag "$registry/$ECR_REPOSITORY:$image-$GITHUB_SHA" \
+              "$context"
+          done
+
+      - name: Configure kubectl
+        run: aws eks update-kubeconfig --name "$EKS_CLUSTER" --region "$AWS_REGION"
+
+      - name: Update application secrets
+        env:
+          DB_HOST: ${{ secrets.DB_HOST }}
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          ENQUIRIES_READ_TOKEN: ${{ secrets.ENQUIRIES_READ_TOKEN }}
+        run: |
+          export ENVIRONMENT=prod
+          envsubst < kubernetes/manifests/namespace.yml | kubectl apply -f -
+          kubectl create secret generic mysql-credentials \
+            --namespace "$K8S_NAMESPACE" \
+            --from-literal=password="$DB_PASSWORD" \
+            --dry-run=client -o yaml | kubectl apply -f -
+          kubectl create secret generic enquiries-read-token \
+            --namespace "$K8S_NAMESPACE" \
+            --from-literal=token="$ENQUIRIES_READ_TOKEN" \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+      - name: Deploy to EKS
+        env:
+          AWS_ACCOUNT_ID: ${{ secrets.AWS_ACCOUNT_ID }}
+          DB_HOST: ${{ secrets.DB_HOST }}
+          IMAGE_TAG: ${{ github.sha }}
+          ENVIRONMENT: prod
+        run: |
+          export ECR_REGISTRY="$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
+          export ECR_REPOSITORY IMAGE_TAG
+          envsubst < kubernetes/manifests/service-account.yml | kubectl apply -f -
+          envsubst < kubernetes/manifests/deployment.yml | kubectl apply -f -
+          envsubst < kubernetes/manifests/service.yml | kubectl apply -f -
+          kubectl rollout status deployment/leo-transport-app \
+            --namespace "$K8S_NAMESPACE" --timeout=5m
