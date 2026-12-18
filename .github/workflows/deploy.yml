@@ -19,7 +19,7 @@ env:
 jobs:
 
   # ==========================================
-  # JOB 1: BUILD AND SCAN THE BACKEND IMAGE
+  # JOB 1: BUILD AND SCAN THE BACKEND IMAGE.
   # ==========================================
   build-scan-backend:
     name: Build and scan backend
