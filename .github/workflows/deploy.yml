@@ -1,4 +1,4 @@
-name: Build, scan and deploy
+name: Build, scan and deploy.
 
 on:
   push:
