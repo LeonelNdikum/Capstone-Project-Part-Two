@@ -1,3 +1,4 @@
+```yaml
 name: Build, scan and deploy
 
 on:
@@ -105,6 +106,23 @@ jobs:
     steps:
       - name: Checkout source code
         uses: actions/checkout@v4
+
+      # --------------------------------------
+      # DEBUG GITHUB OIDC CLAIMS
+      # --------------------------------------
+      - name: Debug GitHub OIDC claims
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const token = await core.getIDToken('sts.amazonaws.com');
+
+            const payload = JSON.parse(
+              Buffer.from(token.split('.')[1], 'base64url').toString()
+            );
+
+            console.log('OIDC audience:', payload.aud);
+            console.log('OIDC subject:', payload.sub);
+            console.log('OIDC issuer:', payload.iss);
 
       # --------------------------------------
       # AWS OIDC AUTHENTICATION
@@ -219,9 +237,13 @@ jobs:
 
           kubectl get services --namespace "$K8S_NAMESPACE"
 
+      # --------------------------------------
+      # DEPLOYMENT COMPLETED
+      # --------------------------------------
       - name: Deployment completed
         run: |
           echo "Leo Transport deployment completed successfully!"
           echo "AWS Region: $AWS_REGION"
           echo "EKS Cluster: $EKS_CLUSTER"
           echo "Namespace: $K8S_NAMESPACE"
+```
