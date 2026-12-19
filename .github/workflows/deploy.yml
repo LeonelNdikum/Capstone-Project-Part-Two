@@ -1,4 +1,3 @@
-
 name: Build, scan and deploy
 
 on:
@@ -21,7 +20,7 @@ env:
 jobs:
 
   # ==========================================
-  # JOB 1: BUILD AND SCAN THE BACKEND IMAGE
+  # JOB 1: BUILD AND SCAN BACKEND
   # ==========================================
   build-scan-backend:
     name: Build and scan backend
@@ -226,4 +225,3 @@ jobs:
           echo "AWS Region: $AWS_REGION"
           echo "EKS Cluster: $EKS_CLUSTER"
           echo "Namespace: $K8S_NAMESPACE"
-```
