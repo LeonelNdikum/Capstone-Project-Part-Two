@@ -180,15 +180,8 @@ jobs:
             --region "$AWS_REGION"
 
       # --------------------------------------
-      # CREATE APPLICATION SECRETS
+      # UPDATE APPLICATION SECRETS
       # --------------------------------------
-      - name: Create Kubernetes namespace
-        env:
-          ENVIRONMENT: prod
-        run: |
-          set -eu
-          envsubst < kubernetes/manifests/namespace.yml | kubectl apply -f -
-
       - name: Update application secrets
         env:
           DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
