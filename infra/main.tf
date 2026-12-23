@@ -2,8 +2,8 @@ terraform {
   required_version = ">= 1.10.0"
   backend "s3" {}
   required_providers {
-    aws  = { source = "hashicorp/aws", version = "~> 5.80" }
-    helm = { source = "hashicorp/helm", version = "~> 2.17" }
+    aws    = { source = "hashicorp/aws", version = "~> 5.80" }
+    helm   = { source = "hashicorp/helm", version = "~> 2.17" }
     random = { source = "hashicorp/random", version = "~> 3.6" }
   }
 }
@@ -65,6 +65,7 @@ module "vpc" {
 resource "aws_ecr_repository" "application" {
   name                 = "ecr-capstone-project-2"
   image_tag_mutability = "IMMUTABLE"
+  force_delete         = true
   image_scanning_configuration { scan_on_push = true }
   encryption_configuration { encryption_type = "AES256" }
 }
@@ -95,30 +96,30 @@ resource "aws_security_group" "database" {
     cidr_blocks = [var.vpc_cidr]
   }
   egress {
-    from_port = 0
-    to_port   = 0
-    protocol  = "-1"
+    from_port   = 0
+    to_port     = 0
+    protocol    = "-1"
     cidr_blocks = ["0.0.0.0/0"]
   }
 }
 
 resource "aws_db_instance" "enquiries" {
-  identifier             = "${var.project_name}-prod-mysql"
-  engine                 = "mysql"
-  instance_class         = "db.t3.micro"
-  allocated_storage      = 20
-  max_allocated_storage  = 100
-  storage_type           = "gp3"
-  storage_encrypted      = true
-  db_name                = "transport"
-  username               = "transport"
-  password               = random_password.database.result
-  db_subnet_group_name   = aws_db_subnet_group.application.name
-  vpc_security_group_ids = [aws_security_group.database.id]
-  publicly_accessible    = false
+  identifier              = "${var.project_name}-prod-mysql"
+  engine                  = "mysql"
+  instance_class          = "db.t3.micro"
+  allocated_storage       = 20
+  max_allocated_storage   = 100
+  storage_type            = "gp3"
+  storage_encrypted       = true
+  db_name                 = "transport"
+  username                = "transport"
+  password                = random_password.database.result
+  db_subnet_group_name    = aws_db_subnet_group.application.name
+  vpc_security_group_ids  = [aws_security_group.database.id]
+  publicly_accessible     = false
   backup_retention_period = 7
-  skip_final_snapshot    = true
-  deletion_protection    = false
+  skip_final_snapshot     = true
+  deletion_protection     = false
 }
 
 module "eks" {
@@ -130,15 +131,16 @@ module "eks" {
   bootstrap_self_managed_addons            = false
   cluster_endpoint_public_access           = true
   cluster_endpoint_public_access_cidrs     = var.cluster_endpoint_public_access_cidrs
-  enable_cluster_creator_admin_permissions = false
+  enable_cluster_creator_admin_permissions = true
   access_entries = {
-    cluster_admin = {
-      principal_arn = var.deployment_role_arn
+    github_actions = {
+      principal_arn = var.github_actions_role_arn
       policy_associations = {
-        admin = {
-          policy_arn = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
+        deploy = {
+          policy_arn = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSAdminPolicy"
           access_scope = {
-            type = "cluster"
+            type       = "namespace"
+            namespaces = ["leo-transport-prod"]
           }
         }
       }

@@ -1,152 +1,209 @@
-# Leo's Transport application
+# Leo Transport
 
-A Flask API and Nginx frontend. Enquiries are held in API memory and are lost when the API restarts. The app can run locally with Docker Compose or on Amazon EKS. AWS infrastructure (VPC, EKS, ECR, and the AWS Load Balancer Controller) is provisioned with Terraform in infra/; Kubernetes resources are in kubernetes/manifests/.
+Leo Transport is a small transport enquiry application. The frontend is static HTML served by Nginx. Nginx forwards `/api` requests to a Flask API. The API stores enquiries in a private MySQL database on AWS.
 
-## Prerequisites
+## Architecture
 
-- Docker and Docker Compose for local development
-- For EKS: AWS CLI, Terraform 1.10+, kubectl, and envsubst (provided by gettext)
-- An AWS identity with permissions to provision the infrastructure, push to ECR, and access the EKS cluster
+```mermaid
+flowchart LR
+    Browser[User browser] -->|HTTP port 80| NLB[Public AWS Network Load Balancer]
+    NLB --> Nginx
+    subgraph Pod[One Fargate pod, two containers]
+        Nginx[Nginx frontend, port 8080] -->|/api requests, port 5000| Flask[Flask API]
+    end
+    Flask -->|MySQL port 3306| RDS[(Private Amazon RDS MySQL)]
+    GH[GitHub Actions] -->|Build, scan and push images| ECR[Amazon ECR]
+    GH -->|OIDC role and kubectl| EKS[Amazon EKS]
+    ECR --> Nginx
+    ECR --> Flask
+    TF[Terraform] --> VPC[VPC and subnets]
+    TF --> EKS
+    TF --> RDS
+    TF --> ECR
+    TF --> S3[(S3 Terraform state bucket)]
+```
+
+Terraform creates the VPC, EKS cluster, Fargate profiles, RDS database, ECR repository, and AWS Load Balancer Controller. Kubernetes runs the frontend and API as two containers in each pod. The public load balancer forwards port 80 to the frontend container on port 8080. The frontend proxies API calls to the API container in the same pod. The API connects to RDS over the private VPC network.
+
+GitHub Actions builds and scans both container images on pull requests to `prod`. A push to `prod` builds, scans, pushes commit-tagged images to ECR, and deploys them to EKS. You can also start that workflow manually from GitHub Actions.
+
+## Requirements
+
+- Docker with Docker Compose
+- AWS CLI configured with an AWS identity allowed to manage this infrastructure
+- Terraform 1.10 or newer
+- `kubectl` and `envsubst` (from `gettext`)
+- Optional: GitHub CLI (`gh`) to set repository secrets from the terminal
+- A GitHub repository using the `prod` branch
+
+Run repository commands from the repository root. On Leonel's machine:
+
+```sh
+cd /home/leonel/Capstone-Project-Part-Two
+```
+
+The examples below use Bash-compatible shell syntax. Set up AWS credentials before continuing:
+
+```sh
+aws configure
+aws sts get-caller-identity
+```
 
 ## Local development
 
-Build the API and frontend images, then start both containers from the repository root:
+From the repository root, build and start the local stack. This starts the frontend, API, and MySQL containers; MySQL data is kept in a Docker volume.
 
+```sh
+cd /home/leonel/Capstone-Project-Part-Two
 docker compose build
 docker compose up -d
 docker compose ps
+```
 
-Open http://localhost:8080. To follow logs or stop the local stack:
+Open <http://localhost:8080>. To view logs or stop the stack:
 
+```sh
+cd /home/leonel/Capstone-Project-Part-Two
 docker compose logs -f
 docker compose down
+```
 
-## Deploy to Amazon EKS
+`docker compose down -v` also deletes the local MySQL data volume.
 
-This guide uses ECR repository ecr-capstone-project-2, EKS in eu-west-2, the S3 state bucket configured in infra/backend.hcl, and cluster eks-capstone-project. The existing repository already contains backend-v1 and frontend-v1; Terraform must import it into state before applying.
+## Deploy or rebuild AWS infrastructure
 
-### Prerequisites and configuration
+This project uses AWS region `eu-west-2`, cluster `eks-capstone-project`, namespace `leo-transport-prod`, and ECR repository `ecr-capstone-project-2`. The S3 backend bucket is `s3-capstone-eks12345-eu-west-2`. The setup script initializes Terraform using the checked-in `infra/backend.hcl` configuration.
 
-Install AWS CLI, Terraform 1.10 or newer, Docker with Compose, kubectl, and envsubst (from gettext). Configure AWS credentials for an identity that can manage the infrastructure, ECR, and EKS. Use one of these methods.
+### 1. Set the deployment values
 
-For AWS CLI credentials:
+From the repository root, set the region and namespace for the commands in this guide:
 
-aws configure
-aws sts get-caller-identity
-
-Set DEPLOYMENT_ROLE_ARN to the IAM role that should receive Kubernetes cluster administrator access. Before applying, restrict the EKS public API endpoint CIDR in infra/main.tf from 0.0.0.0/0 to your trusted public IP range.
-
-Terraform defaults to Kubernetes 1.36, which is in EKS standard support. Check the EKS Kubernetes version lifecycle before choosing a different version.
-
+```sh
+cd /home/leonel/Capstone-Project-Part-Two
 export AWS_REGION=eu-west-2
-export DEPLOYMENT_ROLE_ARN=arn:aws:iam::258063471393:user/leonel
 export ENVIRONMENT=prod
 export K8S_NAMESPACE="leo-transport-$ENVIRONMENT"
 export TF_VAR_aws_region="$AWS_REGION"
-export TF_VAR_deployment_role_arn="$DEPLOYMENT_ROLE_ARN"
+```
 
-aws sts get-caller-identity
+`K8S_NAMESPACE` is used to render the Kubernetes manifests. `TF_VAR_aws_region` tells Terraform which AWS region to use.
 
-### 1. Initialize Terraform
+### 2. Initialize Terraform and create the infrastructure
 
-The backend bucket is configured in infra/backend.hcl. Create and secure it, then initialize the infrastructure Terraform directory:
+From the repository root, create and secure the S3 state bucket if needed, then initialize Terraform:
 
+```sh
+cd /home/leonel/Capstone-Project-Part-Two
 ./infra/setup-backend.sh
+```
 
-The script is safe to rerun when the bucket already exists. It initializes Terraform using the checked-in backend configuration.
+The backend bucket remains after `terraform destroy`, so Terraform can track later rebuilds. Then review and apply the infrastructure:
 
-### 2. Create or adopt the ECR repository
+```sh
+cd /home/leonel/Capstone-Project-Part-Two
+terraform -chdir=infra plan
+terraform -chdir=infra apply
+```
 
-For this AWS account, the ECR repository already exists. Confirm it and its tags:
+Terraform provisions the VPC, EKS/Fargate, RDS, ECR, and load balancer controller. It grants the Terraform caller cluster administrator access and gives the GitHub Actions deployment role administrative access only within `leo-transport-prod`. Review the plan before applying because the AWS resources incur charges.
 
-aws ecr describe-repositories --region "$AWS_REGION" \
-  --repository-names ecr-capstone-project-2
-aws ecr describe-images --region "$AWS_REGION" \
-  --repository-name ecr-capstone-project-2 \
-  --query 'imageDetails[].imageTags[]' --output table
+After Terraform creates the cluster, configure kubectl and create the application namespace as the Terraform caller. The GitHub role is limited to this namespace and cannot create cluster-wide resources:
 
-If setting up a fresh account with no repository, either let the main Terraform apply create it (recommended), or create it explicitly with AWS CLI:
-
-aws ecr create-repository \
-  --repository-name ecr-capstone-project-2 \
-  --region "$AWS_REGION" \
-  --image-tag-mutability IMMUTABLE \
-  --image-scanning-configuration scanOnPush=true \
-  --encryption-configuration encryptionType=AES256
-
-When the repository already exists or you created it with AWS CLI, import it before applying. This prevents Terraform from trying to create a duplicate:
-
-terraform  import \
-  aws_ecr_repository.application ecr-capstone-project-2
-  
-
-If aws_ecr_repository.application is already in the main Terraform state, skip the import command. Review the plan; it should retain the imported repository and create or update its lifecycle policy. Stop if Terraform proposes replacing or deleting the repository.
-
-terraform  plan
-terraform  apply
-
-Terraform creates the VPC, EKS cluster, Fargate profiles, AWS Load Balancer Controller with an IRSA role, ECR repository (when absent), and ECR lifecycle policy. It tags public subnets for internet-facing load balancer discovery and grants the deployment role cluster administrator access. The controller provisions the NLB declared by the Kubernetes Service. Review the plan and infrastructure costs before confirming apply.
-
-### 3. Log in to ECR, build, tag, and push images
-
-Get the repository URL created or imported by Terraform, then log Docker in to ECR:
-
-export ECR_REPOSITORY_URL="$(terraform output -raw repository_url)"
-export ECR_REGISTRY="${ECR_REPOSITORY_URL%%/*}"
-
-aws ecr get-login-password --region "$AWS_REGION" \
-  | docker login --username AWS --password-stdin "$ECR_REGISTRY"
-
-The existing backend-v1 and frontend-v1 images are already pushed, so you can deploy them as described in the next step without rebuilding. To build and push a new version, use a new tag because the repository uses immutable tags:
-
-export IMAGE_TAG=v2
-docker build -t "$ECR_REPOSITORY_URL:backend-$IMAGE_TAG" ./Backend
-docker push "$ECR_REPOSITORY_URL:backend-$IMAGE_TAG"
-docker build -t "$ECR_REPOSITORY_URL:frontend-$IMAGE_TAG" ./Frontend
-docker push "$ECR_REPOSITORY_URL:frontend-$IMAGE_TAG"
-
-If you push v2, change the two image tags in kubernetes/manifests/deployment.yml to backend-v2 and frontend-v2 before deploying. The checked-in manifest currently selects the existing v1 tags.
-
-### 4. Configure kubectl and deploy the images
-
-Configure kubectl for the new cluster, then apply the Kubernetes resources:
-
-aws eks update-kubeconfig --region "$AWS_REGION" \
-  --name "$(terraform output -raw cluster_name)"                            or aws eks update-kubeconfig --region eu-west-2 --name eks-capstone-project
-
+```sh
+cd /home/leonel/Capstone-Project-Part-Two
+aws eks update-kubeconfig --region "$AWS_REGION" --name eks-capstone-project
 envsubst < kubernetes/manifests/namespace.yml | kubectl apply -f -
-envsubst < kubernetes/manifests/deployment.yml | kubectl apply -f -
-envsubst < kubernetes/manifests/service.yml | kubectl apply -f -
+```
 
+If you are adopting an ECR repository that already exists but is not in Terraform state, import it before `plan`:
 
-kubectl rollout status deployment/leo-transport-app --namespace "$K8S_NAMESPACE"
-kubectl get pods,services --namespace "$K8S_NAMESPACE"
+```sh
+cd /home/leonel/Capstone-Project-Part-Two
+terraform -chdir=infra import aws_ecr_repository.application ecr-capstone-project-2
+```
 
-Wait for the Service address to be assigned:
+Skip the import if Terraform already tracks the repository. The repository is configured for immutable tags, so every image build must use a new tag. Terraform is configured to remove the repository and its images during a full destroy.
 
-kubectl get service leo-transport-web --namespace "$K8S_NAMESPACE" --watch
+### 3. Configure GitHub Actions secrets
 
-Open the Service's external hostname in a browser. The frontend proxies /api requests to the API container in each Pod. Enquiry data lives only in API memory and is lost when its Pod restarts.
+The workflow assumes the existing AWS IAM role `arn:aws:iam::258063471393:role/github-action`. It needs GitHub OIDC trust for this repository and IAM permissions to push to ECR and call `eks:DescribeCluster`. Terraform adds the role to EKS with access scoped to `leo-transport-prod`.
 
-### Updating an image
+Open the GitHub repository, then go to **Settings → Secrets and variables → Actions → New repository secret**. Add these three secrets: `DB_PASSWORD`, `DB_HOST`, and `ENQUIRIES_READ_TOKEN`.
 
-Build and push both images with a new immutable tag as described above, update both image tags in kubernetes/manifests/deployment.yml, then apply the Deployment and wait for the rollout:
+From the repository root, print the Terraform database values and generate a token to paste into those GitHub secret forms:
 
-envsubst < kubernetes/manifests/deployment.yml | kubectl apply -f -
-kubectl rollout status deployment/leo-transport-app --namespace "$K8S_NAMESPACE"
+```sh
+cd /home/leonel/Capstone-Project-Part-Two
+terraform -chdir=infra output -raw database_password
+terraform -chdir=infra output -raw database_host
+openssl rand -hex 32
+```
 
-### Remove the application
+Copy each result into the matching GitHub secret. Treat the password and token as credentials. Keep the token unchanged between deployments. After destroying and recreating infrastructure, update `DB_PASSWORD` and `DB_HOST` because the new database has a new password and endpoint. `ENQUIRIES_READ_TOKEN` can stay the same.
 
-kubectl delete namespace "$K8S_NAMESPACE"
+If you have GitHub CLI installed and authenticated in this repository, you can set the secrets without copying them into the browser:
 
-To remove AWS infrastructure, run terraform -chdir=infra destroy with the same backend configuration and variables used to provision it. The Terraform state bucket is separate and is not deleted automatically.
+```sh
+cd /home/leonel/Capstone-Project-Part-Two
+terraform -chdir=infra output -raw database_password | gh secret set DB_PASSWORD
+terraform -chdir=infra output -raw database_host | gh secret set DB_HOST
+openssl rand -hex 32 | gh secret set ENQUIRIES_READ_TOKEN
+```
+
+These values are used by the workflow to create or update Kubernetes secrets and render the API deployment. The workflow checks that all three secrets are present before deploying, so an unset value fails early instead of creating a broken pod.
+
+### 4. Build and deploy with GitHub Actions
+
+Push a commit to the `prod` branch to run the workflow:
+
+```sh
+cd /home/leonel/Capstone-Project-Part-Two
+git push origin prod
+```
+
+Or open **GitHub → Actions → Build, scan and deploy → Run workflow** and choose the `prod` branch. The workflow builds the API from `Backend/` and the frontend from `Frontend/`, scans both images with Trivy, pushes tags based on the commit SHA, updates application secrets, applies the service account, deployment, and service, and waits for the rollout. The namespace must already exist from the previous step. Pull requests run the image scans but do not deploy.
+
+To check the deployment from your terminal:
+
+```sh
+cd /home/leonel/Capstone-Project-Part-Two
+aws eks update-kubeconfig --region "$AWS_REGION" --name eks-capstone-project
+kubectl rollout status deployment/leo-transport-app -n "$K8S_NAMESPACE" --timeout=5m
+kubectl get pods,services -n "$K8S_NAMESPACE" -o wide
+```
+
+The service's `EXTERNAL-IP` column contains the public load balancer DNS name. Open that hostname in a browser. If the rollout fails, inspect pod events and logs:
+
+```sh
+cd /home/leonel/Capstone-Project-Part-Two
+kubectl get pods -n "$K8S_NAMESPACE"
+kubectl get events -n "$K8S_NAMESPACE" --sort-by=.metadata.creationTimestamp
+kubectl describe deployment leo-transport-app -n "$K8S_NAMESPACE"
+```
+
+### 5. Rebuild after `terraform destroy`
+
+Destroying the infrastructure deletes the RDS database and its enquiry data. This Terraform configuration skips a final database snapshot. From the repository root, remove the AWS environment only when you intend to delete that data:
+
+```sh
+cd /home/leonel/Capstone-Project-Part-Two
+terraform -chdir=infra destroy
+```
+
+This deletes the EKS cluster, database, ECR repository/images, and networking. The S3 state bucket remains. After destroy, recreate everything by repeating steps 2 and 3, then push to `prod` or manually run the GitHub workflow. Re-enter the new database password and endpoint as `DB_PASSWORD` and `DB_HOST` secrets before running the workflow. GitHub Actions will build and push fresh images with a new commit SHA, so the ECR immutable tag rule will not block deployment.
 
 ## Repository layout
 
-- Backend/ — Flask API and container image
-- Frontend/ — static frontend, Nginx config, and container image
-- kubernetes/manifests/namespace.yml — production namespace
-- kubernetes/manifests/deployment.yml — API and frontend Pods
-- kubernetes/manifests/service.yml — public HTTP load balancer
-- infra/ — production Terraform for AWS networking, EKS, and ECR
-- docker-compose.yml — local development stack
+- `Backend/` — Flask API and backend Dockerfile
+- `Frontend/` — static frontend, Nginx config, and frontend Dockerfile
+- `infra/` — Terraform for AWS networking, EKS/Fargate, RDS, ECR, and the load balancer controller
+- `infra/backend.hcl` — S3 Terraform state backend settings
+- `kubernetes/manifests/` — namespace, service account, deployment, and public service templates
+- `.github/workflows/deploy.yml` — build, scan, push, and deploy workflow
+- `docker-compose.yml` — local development stack
+
+## Application notes
+
+- The frontend and API are containers in the same Kubernetes pod. The public service targets only the frontend port.
+- The API stores enquiry rows in RDS MySQL. Local Compose uses a separate local MySQL container.
+- `GET /api/enquiries` requires the `ENQUIRIES_READ_TOKEN` bearer token. The token is held in a Kubernetes Secret and a GitHub Actions secret.

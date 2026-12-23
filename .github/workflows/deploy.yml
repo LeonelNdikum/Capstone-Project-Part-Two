@@ -5,6 +5,7 @@ on:
     branches: [prod]
   pull_request:
     branches: [prod]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -93,8 +94,8 @@ jobs:
     needs: build-scan-frontend
 
     if: >-
-      github.event_name == 'push' &&
-      github.ref == 'refs/heads/prod'
+      github.ref == 'refs/heads/prod' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
 
     runs-on: ubuntu-latest
 
@@ -186,11 +187,11 @@ jobs:
           DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
           ENQUIRIES_READ_TOKEN: ${{ secrets.ENQUIRIES_READ_TOKEN }}
         run: |
-          set -e
+          set -eu
+          : "${DB_PASSWORD:?Set the DB_PASSWORD repository secret}"
+          : "${ENQUIRIES_READ_TOKEN:?Set the ENQUIRIES_READ_TOKEN repository secret}"
 
-          export ENVIRONMENT=prod
-
-          envsubst < kubernetes/manifests/namespace.yml | kubectl apply -f -
+          kubectl get serviceaccount default --namespace "$K8S_NAMESPACE"
 
           kubectl create secret generic mysql-credentials \
             --namespace "$K8S_NAMESPACE" \
@@ -211,7 +212,8 @@ jobs:
           IMAGE_TAG: ${{ github.sha }}
           ENVIRONMENT: prod
         run: |
-          set -e
+          set -eu
+          : "${DB_HOST:?Set the DB_HOST repository secret}"
 
           export ECR_REGISTRY="$AWS_ACCOUNT_ID.dkr.ecr.$AWS_REGION.amazonaws.com"
           export ECR_REPOSITORY
