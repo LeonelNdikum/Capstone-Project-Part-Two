@@ -27,6 +27,44 @@ Terraform creates the VPC, EKS cluster, Fargate profiles, RDS database, ECR repo
 
 GitHub Actions builds and scans both container images on pull requests to `prod`. A push to `prod` builds, scans, pushes commit-tagged images to ECR, and deploys them to EKS. You can also start that workflow manually from GitHub Actions.
 
+### Repository structure
+
+```text
+Capstone-Project-Part-Two/
+├── .github/
+│   └── workflows/
+│       └── deploy.yml
+├── Backend/
+│   ├── app.py
+│   ├── Dockerfile
+│   └── requirements.txt
+├── Frontend/
+│   ├── Dockerfile
+│   ├── index.html
+│   ├── nginx-compose.conf
+│   └── nginx.conf
+├── infra/
+│   ├── .gitignore
+│   ├── .terraform.lock.hcl
+│   ├── aws-load-balancer-controller-iam-policy.json
+│   ├── backend.hcl
+│   ├── main.tf
+│   ├── outputs.tf
+│   ├── setup-backend.sh
+│   └── variables.tf
+├── kubernetes/
+│   └── manifests/
+│       ├── deployment.yml
+│       ├── namespace.yml
+│       ├── service-account.yml
+│       └── service.yml
+├── .gitignore
+├── Dockerfile
+├── docker-compose.yml
+├── index.html
+└── README.md
+```
+
 ## Requirements
 
 - Docker with Docker Compose
